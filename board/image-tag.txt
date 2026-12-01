@@ -1,1 +1,1 @@
-board-v1.0.0
+board-v1.1.0

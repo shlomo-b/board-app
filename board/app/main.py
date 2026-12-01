@@ -73,7 +73,8 @@ def require_login(request: Request, *, allow_viewer: bool = False) -> None:
 class CardIn(BaseModel):
     id: str = Field(min_length=1, max_length=80)
     title: str = Field(min_length=1, max_length=200)
-    task: str = Field(default="", max_length=200)
+    task: str = Field(default="", max_length=4000)
+    steps: list[str] = Field(default_factory=list, max_length=20)
     createdAt: str = ""
     updatedAt: str = ""
 
@@ -101,6 +102,27 @@ class LoginIn(BaseModel):
 
 def _clean(value: str) -> str:
     return " ".join(value.split())
+
+
+MAX_STEPS = 20
+MAX_STEP_LEN = 200
+
+
+def _normalize_steps(task: str, steps: list[str] | None = None) -> tuple[str, list[str]]:
+    cleaned: list[str] = []
+    source = [str(item or "") for item in (steps or [])]
+    if not any(_clean(item) for item in source):
+        raw = (task or "").strip()
+        source = raw.splitlines() if raw else []
+    for item in source:
+        text = _clean(re.sub(r"^\d+[.)]\s*", "", item))
+        if not text:
+            continue
+        cleaned.append(text[:MAX_STEP_LEN])
+        if len(cleaned) >= MAX_STEPS:
+            break
+    joined = "\n".join(f"{index}. {item}" for index, item in enumerate(cleaned, 1))
+    return joined, cleaned
 
 
 def _time(value: str) -> str:
@@ -153,10 +175,12 @@ def _ensure_collection(name: str) -> None:
 
 
 def _card_out(doc: dict) -> dict:
+    task, steps = _normalize_steps(str(doc.get("task") or ""), doc.get("steps") if isinstance(doc.get("steps"), list) else None)
     return {
         "id": str(doc.get("id") or doc["_id"]),
         "title": doc.get("title") or "",
-        "task": doc.get("task") or "",
+        "task": task,
+        "steps": steps,
         "createdAt": doc.get("createdAt") or "",
         "updatedAt": doc.get("updatedAt") or "",
     }
@@ -198,6 +222,7 @@ def _copy_cards(board_id: str, columns: list[dict]) -> None:
                     "columnId": column["id"],
                     "title": card["title"],
                     "task": card.get("task") or "",
+                    "steps": card.get("steps") or [],
                     "createdAt": card.get("createdAt") or "",
                     "updatedAt": card.get("updatedAt") or "",
                     "order": index,
@@ -247,6 +272,7 @@ def migrate_board_columns() -> None:
                         "columnId": column["id"],
                         "title": card.get("title") or "",
                         "task": card.get("task") or "",
+                        "steps": card.get("steps") or [],
                         "createdAt": card.get("createdAt") or "",
                         "updatedAt": card.get("updatedAt") or "",
                         "order": index,
@@ -356,10 +382,12 @@ def save_board(board_id: str, body: BoardIn, request: Request) -> dict:
             if card.id in seen_cards:
                 raise HTTPException(400, "Duplicate card")
             seen_cards.add(card.id)
+            task, steps = _normalize_steps(card.task, card.steps)
             cards.append({
                 "id": card.id,
                 "title": title,
-                "task": _clean(card.task),
+                "task": task,
+                "steps": steps,
                 "createdAt": _time(card.createdAt),
                 "updatedAt": _time(card.updatedAt),
             })
