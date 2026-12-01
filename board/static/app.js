@@ -54,6 +54,21 @@ function uid() {
   });
 }
 
+const MAX_STEPS = 20;
+
+function cardSteps(card) {
+  if (Array.isArray(card?.steps) && card.steps.length) {
+    return card.steps.map((item) => String(item).trim()).filter(Boolean);
+  }
+  const task = String(card?.task || "").trim();
+  if (!task) return [];
+  return task.split("\n").map((line) => line.replace(/^\d+[.)]\s*/, "").trim()).filter(Boolean);
+}
+
+function formatTask(steps) {
+  return steps.map((item, index) => `${index + 1}. ${item}`).join("\n");
+}
+
 function applyTheme(dark) {
   document.documentElement.classList.toggle("dark", dark);
   localStorage.setItem("board-theme", dark ? "dark" : "light");
@@ -278,16 +293,21 @@ function render() {
       titleEl.className = "card-title";
       titleEl.textContent = card.title;
       cardEl.appendChild(titleEl);
-      if (card.task) {
+      const steps = cardSteps(card);
+      if (steps.length) {
         const taskEl = document.createElement("div");
         taskEl.className = "card-task";
         const label = document.createElement("span");
         label.className = "card-kicker";
-        label.textContent = "Task";
-        const value = document.createElement("span");
-        value.className = "card-task-value";
-        value.textContent = card.task;
-        taskEl.append(label, value);
+        label.textContent = "Mission";
+        const list = document.createElement("ol");
+        list.className = "card-steps";
+        steps.forEach((item) => {
+          const row = document.createElement("li");
+          row.textContent = item;
+          list.appendChild(row);
+        });
+        taskEl.append(label, list);
         cardEl.appendChild(taskEl);
       }
       const actions = document.createElement("div");
@@ -414,6 +434,68 @@ function field(label, id, tag, value, extra) {
   return wrap;
 }
 
+function numberStepRows(list) {
+  [...list.children].forEach((row, index) => {
+    row.querySelector(".step-num").textContent = `${index + 1}.`;
+  });
+}
+
+function addStepRow(list, value) {
+  if (list.children.length >= MAX_STEPS) return;
+  const row = document.createElement("div");
+  row.className = "step-row";
+  const num = document.createElement("span");
+  num.className = "step-num";
+  const input = document.createElement("input");
+  input.className = "step-input";
+  input.type = "text";
+  input.maxLength = 200;
+  input.placeholder = "Do this";
+  input.autocomplete = "off";
+  input.value = value || "";
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.className = "btn-text danger step-remove";
+  remove.setAttribute("aria-label", "Remove step");
+  remove.textContent = "×";
+  remove.addEventListener("click", () => {
+    row.remove();
+    if (!list.children.length) addStepRow(list, "");
+    numberStepRows(list);
+  });
+  row.append(num, input, remove);
+  list.appendChild(row);
+  numberStepRows(list);
+}
+
+function stepsField(steps) {
+  const wrap = document.createElement("div");
+  wrap.className = "field steps-field";
+  wrap.id = "field-steps";
+  const lab = document.createElement("label");
+  lab.textContent = "Mission";
+  const list = document.createElement("div");
+  list.className = "steps-list";
+  const add = document.createElement("button");
+  add.type = "button";
+  add.className = "btn-text add-step";
+  add.textContent = "+ Add step";
+  add.addEventListener("click", () => {
+    addStepRow(list, "");
+    list.lastElementChild?.querySelector("input")?.focus();
+  });
+  const initial = steps && steps.length ? steps : [""];
+  initial.forEach((item) => addStepRow(list, item));
+  wrap.append(lab, list, add);
+  return wrap;
+}
+
+function readSteps() {
+  return [...document.querySelectorAll("#field-steps .step-input")]
+    .map((input) => input.value.trim())
+    .filter(Boolean);
+}
+
 function openModal({ title, mode, card, allowDelete, values }) {
   modalMode = mode;
   editingCard = card || null;
@@ -429,7 +511,7 @@ function openModal({ title, mode, card, allowDelete, values }) {
     if (opened) times.appendChild(opened);
     if (times.childElementCount) modalFields.appendChild(times);
     modalFields.appendChild(field("Title", "field-title", "input", data.title, { required: true, maxLength: 200, autocomplete: "off" }));
-    modalFields.appendChild(field("Task", "field-task", "input", data.task, { maxLength: 200, autocomplete: "off" }));
+    modalFields.appendChild(stepsField(cardSteps(data)));
   }
   modalDelete.hidden = !allowDelete;
   modal.hidden = false;
@@ -480,7 +562,14 @@ function cardAction(label, onClick) {
 
 async function cloneCard(columnIndex, cardIndex) {
   const card = current.columns[columnIndex].cards[cardIndex];
-  const copy = { id: uid(), title: card.title, task: card.task || "", createdAt: new Date().toISOString() };
+  const steps = cardSteps(card);
+  const copy = {
+    id: uid(),
+    title: card.title,
+    task: formatTask(steps),
+    steps,
+    createdAt: new Date().toISOString(),
+  };
   current.columns[columnIndex].cards.splice(cardIndex + 1, 0, copy);
   render();
   await persist();
@@ -532,15 +621,17 @@ modalForm.addEventListener("submit", async (event) => {
       return;
     }
     const title = document.getElementById("field-title").value.trim();
-    const task = document.getElementById("field-task").value.trim();
+    const steps = readSteps();
+    const task = formatTask(steps);
     if (!title) return;
     const now = new Date().toISOString();
     if (modalMode === "card") {
-      current.columns[0].cards.push({ id: uid(), title, task, createdAt: now });
+      current.columns[0].cards.push({ id: uid(), title, task, steps, createdAt: now });
     } else if (modalMode === "edit-card" && editingCard) {
       const target = current.columns[editingCard.columnIndex].cards[editingCard.cardIndex];
       target.title = title;
       target.task = task;
+      target.steps = steps;
       delete target.updatedAt;
       if (!target.createdAt) target.createdAt = now;
       delete target.description;

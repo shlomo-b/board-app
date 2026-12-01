@@ -263,6 +263,62 @@ body {
   overflow-wrap: anywhere;
 }
 
+.card-steps {
+  margin: 0;
+  padding-left: 18px;
+  width: 100%;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.card-steps li {
+  overflow-wrap: anywhere;
+}
+
+.card-steps li + li {
+  margin-top: 4px;
+}
+
+.steps-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.step-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.step-num {
+  min-width: 1.6em;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.step-row .step-input {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+}
+
+.step-remove {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  font-size: 20px;
+  line-height: 1;
+}
+
+.add-step {
+  margin-top: 8px;
+}
+
 .card-times {
   display: flex;
   flex-direction: column;
@@ -331,7 +387,7 @@ body {
 .modal[hidden] { display: none; }
 
 .dialog {
-  width: min(440px, calc(100% - 32px));
+  width: min(480px, calc(100% - 32px));
   background: white;
   border-radius: 8px;
   box-shadow: 0 8px 24px rgba(9, 30, 66, 0.25);
@@ -600,6 +656,14 @@ html.dark .column-name { color: #b6c2cf; }
 html.dark .card-task-value {
   background: #1c2b41;
   color: #85b8ff;
+}
+
+html.dark .card-steps {
+  color: var(--ink);
+}
+
+html.dark .step-num {
+  color: #9aa8ba;
 }
 
 html.dark .card {
