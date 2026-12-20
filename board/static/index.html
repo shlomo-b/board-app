@@ -7,7 +7,7 @@
   <link rel="icon" type="image/png" sizes="32x32" href="/static/img/favicon-32.png?v=1">
   <link rel="icon" type="image/png" sizes="64x64" href="/static/img/favicon-64.png?v=1">
   <link rel="shortcut icon" href="/favicon.ico">
-  <link rel="stylesheet" href="/static/styles.css?v=13">
+  <link rel="stylesheet" href="/static/styles.css?v=16">
   <script>
     if (localStorage.getItem("board-theme") === "dark") {
       document.documentElement.classList.add("dark");
@@ -40,17 +40,53 @@
   </div>
 
   <div id="app-screen" hidden>
+  <div class="shell">
+  <aside class="sidenav" aria-label="Boards navigation">
+    <div class="sidenav-brand">
+      <span class="logo" aria-hidden="true"></span>
+      <span>Boards</span>
+    </div>
+    <nav class="sidenav-list">
+      <div id="boards-nav" class="sidenav-group">
+        <button id="boards-toggle" class="sidenav-item sidenav-parent" type="button" aria-expanded="true" aria-controls="boards-children">
+          <span>Boards</span>
+          <span class="sidenav-chevron" aria-hidden="true"></span>
+        </button>
+        <div id="boards-children" class="sidenav-children"></div>
+      </div>
+      <div id="admin-nav" class="sidenav-group" hidden>
+        <button id="admin-toggle" class="sidenav-item sidenav-parent" type="button" aria-expanded="false" aria-controls="admin-children">
+          <span>Administration</span>
+          <span class="sidenav-chevron" aria-hidden="true"></span>
+        </button>
+        <div id="admin-children" class="sidenav-children" hidden>
+          <button class="sidenav-item nested" type="button" data-view="users">Users</button>
+          <button class="sidenav-item nested" type="button" data-view="service-accounts">Service accounts</button>
+        </div>
+      </div>
+    </nav>
+  </aside>
+  <div class="shell-main">
   <header class="topbar">
     <div class="brand">
       <label class="theme-toggle">
         <input id="theme-toggle" type="checkbox">
         <span>Dark mode</span>
       </label>
-      <span class="logo" aria-hidden="true"></span>
-      <span>Boards</span>
+      <span id="page-title">Boards</span>
+    </div>
+    <div class="user-block">
+      <div class="user-row">
+        <span id="welcome-user"></span>
+        <button id="logout" class="btn-text" type="button">Log out</button>
+      </div>
+      <span id="mongo-status" class="mongo-status"></span>
     </div>
   </header>
 
+  <p id="status" class="status" hidden></p>
+
+  <div id="boards-view">
   <div class="toolbar">
     <div class="toolbar-side">
       <select id="board-select" aria-label="Board"></select>
@@ -60,17 +96,91 @@
       <button id="create-board" class="btn-text" type="button">+ Create board</button>
       <button id="create-card" class="btn-create" type="button">Create</button>
     </div>
-    <div class="user-block">
-      <div class="user-row">
-        <span id="welcome-user"></span>
-        <button id="logout" class="btn-text" type="button">Log out</button>
-      </div>
-      <span id="mongo-status" class="mongo-status"></span>
-    </div>
+    <div class="toolbar-side"></div>
   </div>
 
-  <p id="status" class="status" hidden></p>
   <main id="board" class="board"></main>
+  </div>
+
+  <section id="users-view" class="admin-page" hidden>
+    <div class="admin-head">
+      <div>
+        <h1>Users</h1>
+        <p>People who can sign in to Boards. Azure roles stay BoardAdmin or BoardViewer.</p>
+      </div>
+    </div>
+    <div class="list-table-wrap">
+      <table class="list-table">
+        <thead>
+          <tr>
+            <th>Login</th>
+            <th>Email</th>
+            <th>Role</th>
+            <th>Source</th>
+          </tr>
+        </thead>
+        <tbody id="users-body"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="service-accounts-view" class="admin-page" hidden>
+    <div id="sa-list-panel">
+      <div class="admin-head">
+        <div>
+          <h1>Service accounts</h1>
+          <p>Create a machine identity, then add a token with Admin or View.</p>
+        </div>
+        <button id="create-sa" class="btn-create" type="button">Add service account</button>
+      </div>
+      <div class="list-table-wrap">
+        <table class="list-table">
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Role</th>
+              <th>Tokens</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="sa-body"></tbody>
+        </table>
+      </div>
+    </div>
+    <div id="sa-detail-panel" hidden>
+      <div class="admin-head">
+        <div>
+          <button id="sa-back" class="btn-text" type="button">Back to list</button>
+          <h1 id="sa-detail-name">Service account</h1>
+          <p id="sa-detail-meta"></p>
+        </div>
+        <div class="admin-actions">
+          <button id="add-sa-token" class="btn-create" type="button">Add token</button>
+          <button id="delete-sa" class="btn-text danger" type="button">Delete</button>
+        </div>
+      </div>
+      <div id="token-once" class="token-once" hidden>
+        <strong>Copy this token now. It will not be shown again.</strong>
+        <code id="token-once-value"></code>
+        <button id="copy-token" class="btn-text" type="button">Copy token</button>
+      </div>
+      <div class="list-table-wrap">
+        <table class="list-table">
+          <thead>
+            <tr>
+              <th>Token</th>
+              <th>Prefix</th>
+              <th>Created</th>
+              <th>Expires</th>
+              <th>Last used</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="token-body"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
 
   <div id="modal" class="modal" hidden>
     <form id="modal-form" class="dialog">
@@ -87,6 +197,8 @@
 
   <footer class="app-footer">© 2026 Boards. All rights reserved by Shlomo Barzilai.</footer>
   </div>
+  </div>
+  </div>
 
   <dialog id="idle-dialog" class="idle-dialog">
     <h3>Session timeout</h3>
@@ -96,6 +208,6 @@
     </div>
   </dialog>
 
-  <script src="/static/app.js?v=13"></script>
+  <script src="/static/app.js?v=16"></script>
 </body>
 </html>

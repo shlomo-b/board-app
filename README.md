@@ -45,6 +45,8 @@ SAML SSO users must be assigned **BoardAdmin** (full access) or **BoardViewer** 
 
 - Local login and Azure AD SAML SSO
 - Azure app roles: BoardAdmin / BoardViewer
+- Grafana-style left list: Boards, Users, Service accounts
+- Service accounts with Admin or View API tokens that expire in 1 day, 1 month, 1 year, or never
 - Boards you create, with four columns you can rename
 - Tasks with a title, a task text, and the time the task was opened
 - Drag tasks between columns, edit, clone, and delete
@@ -55,4 +57,4 @@ Each board stays one document in the `boards` collection. The same tasks are als
 
 ## API
 
-Session cookie after `POST /api/login` or SAML ACS. Main routes: `/api/me`, `/api/boards`. SAML: `/remote/saml/login`, `/remote/saml/acs`, `/remote/saml/metadata`.
+Session cookie after `POST /api/login` or SAML ACS. Main routes: `/api/me`, `/api/boards`. Admin pages also use `/api/users` and `/api/service-accounts`. A service-account token is sent as `Authorization: Bearer <token>`. View tokens can read boards. Admin tokens can create, save, and delete. SAML: `/remote/saml/login`, `/remote/saml/acs`, `/remote/saml/metadata`.

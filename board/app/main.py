@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 from starlette.middleware.sessions import SessionMiddleware
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
+from app import access
 from app import saml as saml_mod
 from app.mongodb_atlas import mongo_db, mongo_status, wait_for_mongo
 
@@ -64,10 +65,7 @@ saml_mod.attach(app)
 
 
 def require_login(request: Request, *, allow_viewer: bool = False) -> None:
-    if not request.session.get("user"):
-        raise HTTPException(status_code=401, detail="Not logged in")
-    if not allow_viewer:
-        saml_mod.reject_viewer_write(request)
+    access.require_login(request, allow_viewer=allow_viewer)
 
 
 class CardIn(BaseModel):
@@ -98,6 +96,16 @@ class BoardCreate(BaseModel):
 class LoginIn(BaseModel):
     username: str
     password: str
+
+
+class ServiceAccountIn(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    role: str = Field(min_length=1, max_length=16)
+
+
+class TokenIn(BaseModel):
+    name: str = Field(default="Token", max_length=80)
+    expires: str = Field(default="never", max_length=16)
 
 
 def _clean(value: str) -> str:
@@ -138,7 +146,13 @@ def _time(value: str) -> str:
     return value
 
 
-RESERVED_COLLECTIONS = {"boards", "settings", "sso_login_users"}
+RESERVED_COLLECTIONS = {
+    "boards",
+    "settings",
+    "sso_login_users",
+    "service_accounts",
+    "service_account_tokens",
+}
 
 
 def _boards():
@@ -294,10 +308,31 @@ def _new_board(name: str) -> dict:
     return {"_id": str(uuid.uuid4()), "name": _clean(name), "columns": columns}
 
 
+def _login_payload(request: Request, user: str) -> dict:
+    return {
+        "user": user,
+        "mongodb": mongo_status(),
+        **saml_mod.session_user_info(request),
+        "role": access.session_role(request),
+        "can_admin": access.session_role(request) == access.ROLE_ADMIN,
+        "auth": "session",
+    }
+
+
+def _clean_role(value: str) -> str:
+    role = (value or "").strip().lower()
+    if role in {"admin", "administrator"}:
+        return access.ROLE_ADMIN
+    if role in {"view", "viewer", "readonly", "read-only"}:
+        return access.ROLE_VIEWER
+    raise HTTPException(400, "Role must be admin or view")
+
+
 @app.on_event("startup")
 def startup() -> None:
     wait_for_mongo()
     migrate_board_columns()
+    access.ensure_access_indexes()
 
 
 @app.get("/api/health")
@@ -311,7 +346,7 @@ def login(body: LoginIn, request: Request) -> dict:
         raise HTTPException(status_code=401, detail="Wrong username or password")
     request.session["user"] = body.username
     saml_mod.clear_sso_session(request)
-    return {"user": body.username, "mongodb": mongo_status(), **saml_mod.session_user_info(request)}
+    return _login_payload(request, body.username)
 
 
 @app.post("/api/logout")
@@ -322,10 +357,127 @@ def logout(request: Request) -> dict:
 
 @app.get("/api/me")
 def me(request: Request) -> dict:
-    user = request.session.get("user")
-    if not user:
-        raise HTTPException(status_code=401, detail="Not logged in")
-    return {"user": user, "mongodb": mongo_status(), **saml_mod.session_user_info(request)}
+    info = access.actor_user_info(request)
+    info["mongodb"] = mongo_status()
+    info["saml_enabled"] = saml_mod.session_user_info(request).get("saml_enabled")
+    return info
+
+
+@app.get("/api/users")
+def list_users(request: Request) -> list[dict]:
+    access.require_admin_session(request)
+    users = [{
+        "id": "local",
+        "name": APP_USER,
+        "email": "",
+        "role": access.ROLE_ADMIN,
+        "source": "Local",
+        "lastLogin": "",
+    }]
+    for doc in mongo_db()["sso_login_users"].find().sort("username", 1):
+        role = access.ROLE_VIEWER if doc.get("sso_app_role") == access.ROLE_VIEWER else access.ROLE_ADMIN
+        created = doc.get("created_at")
+        users.append({
+            "id": str(doc.get("_id")),
+            "name": doc.get("username") or doc.get("email") or "",
+            "email": doc.get("email") or "",
+            "role": role,
+            "source": "Azure",
+            "lastLogin": created.isoformat() if hasattr(created, "isoformat") else str(created or ""),
+        })
+    return users
+
+
+@app.get("/api/service-accounts")
+def list_service_accounts(request: Request) -> list[dict]:
+    access.require_admin_session(request)
+    counts: dict[str, int] = {}
+    for token in mongo_db()["service_account_tokens"].find({}, {"accountId": 1}):
+        account_id = str(token.get("accountId") or "")
+        counts[account_id] = counts.get(account_id, 0) + 1
+    docs = mongo_db()["service_accounts"].find().sort("name", 1)
+    return [access.public_account(doc, counts.get(doc["_id"], 0)) for doc in docs]
+
+
+@app.post("/api/service-accounts")
+def create_service_account(body: ServiceAccountIn, request: Request) -> dict:
+    actor = access.require_admin_session(request)
+    name = _clean(body.name)
+    if not name:
+        raise HTTPException(400, "Service account name is required")
+    role = _clean_role(body.role)
+    existing = mongo_db()["service_accounts"].find_one({"name": name})
+    if existing:
+        raise HTTPException(400, "Service account name already exists")
+    doc = {
+        "_id": str(uuid.uuid4()),
+        "name": name,
+        "role": role,
+        "createdAt": access.utc_now_iso(),
+        "createdBy": actor["user"],
+    }
+    mongo_db()["service_accounts"].insert_one(doc)
+    return access.public_account(doc, 0)
+
+
+@app.get("/api/service-accounts/{account_id}")
+def get_service_account(account_id: str, request: Request) -> dict:
+    access.require_admin_session(request)
+    doc = mongo_db()["service_accounts"].find_one({"_id": account_id})
+    if not doc:
+        raise HTTPException(404, "Service account not found")
+    tokens = [
+        access.public_token(token)
+        for token in mongo_db()["service_account_tokens"].find({"accountId": account_id}).sort("createdAt", -1)
+    ]
+    payload = access.public_account(doc, len(tokens))
+    payload["tokens"] = tokens
+    return payload
+
+
+@app.delete("/api/service-accounts/{account_id}")
+def delete_service_account(account_id: str, request: Request) -> dict:
+    access.require_admin_session(request)
+    result = mongo_db()["service_accounts"].delete_one({"_id": account_id})
+    if result.deleted_count == 0:
+        raise HTTPException(404, "Service account not found")
+    mongo_db()["service_account_tokens"].delete_many({"accountId": account_id})
+    return {"ok": True}
+
+
+@app.post("/api/service-accounts/{account_id}/tokens")
+def create_service_account_token(account_id: str, body: TokenIn, request: Request) -> dict:
+    access.require_admin_session(request)
+    account = mongo_db()["service_accounts"].find_one({"_id": account_id})
+    if not account:
+        raise HTTPException(404, "Service account not found")
+    raw = access.new_token()
+    expires = (body.expires or "never").strip().lower()
+    doc = {
+        "_id": str(uuid.uuid4()),
+        "accountId": account_id,
+        "name": _clean(body.name) or "Token",
+        "prefix": access.token_prefix(raw),
+        "tokenHash": access.hash_token(raw),
+        "createdAt": access.utc_now_iso(),
+        "lastUsedAt": "",
+        "expires": expires if expires in access.TOKEN_EXPIRES else "never",
+        "expiresAt": access.token_expires_at(expires),
+    }
+    mongo_db()["service_account_tokens"].insert_one(doc)
+    payload = access.public_token(doc)
+    payload["token"] = raw
+    payload["role"] = account.get("role") or access.ROLE_VIEWER
+    return payload
+
+
+@app.delete("/api/service-accounts/{account_id}/tokens/{token_id}")
+def delete_service_account_token(account_id: str, token_id: str, request: Request) -> dict:
+    access.require_admin_session(request)
+    result = mongo_db()["service_account_tokens"].delete_one({"_id": token_id, "accountId": account_id})
+    if result.deleted_count == 0:
+        raise HTTPException(404, "Token not found")
+    return {"ok": True}
 
 
 @app.get("/api/boards")
