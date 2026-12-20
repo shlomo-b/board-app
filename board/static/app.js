@@ -17,6 +17,9 @@ let current = null;
 let modalMode = null;
 let editingCard = null;
 let suppressClick = false;
+let me = null;
+let currentView = "boards";
+let currentAccount = null;
 
 function timeRow(label, iso) {
   const when = formatTime(iso);
@@ -101,12 +104,86 @@ function showLogin() {
   appScreen.hidden = true;
 }
 
-function showApp(user, mongo) {
+function isAdmin() {
+  return Boolean(me && me.can_admin);
+}
+
+function isViewer() {
+  return Boolean(me && me.role === "viewer");
+}
+
+function roleLabel(role) {
+  return role === "admin" ? "Admin" : "View";
+}
+
+function showApp(info) {
+  me = info || {};
   loginScreen.hidden = true;
   appScreen.hidden = false;
-  document.getElementById("welcome-user").textContent = user ? `Welcome, ${user}` : "";
-  renderMongoStatus(mongo);
+  document.getElementById("welcome-user").textContent = me.user ? `Welcome, ${me.user}` : "";
+  renderMongoStatus(me.mongodb);
+  document.getElementById("admin-nav").hidden = !isAdmin();
+  applyWriteAccess();
   startIdleWatch();
+  const hash = (location.hash || "#/boards").replace(/^#\/?/, "");
+  const view = hash === "users" || hash === "service-accounts" ? hash : "boards";
+  setBoardsOpen(localStorage.getItem("board-boards-open") !== "false");
+  setAdminOpen(view !== "boards" || localStorage.getItem("board-admin-open") === "true");
+  showView(view);
+}
+
+function setNavOpen(toggleId, childrenId, storageKey, open) {
+  const toggle = document.getElementById(toggleId);
+  const children = document.getElementById(childrenId);
+  toggle.setAttribute("aria-expanded", open ? "true" : "false");
+  children.hidden = !open;
+  localStorage.setItem(storageKey, open ? "true" : "false");
+}
+
+function setBoardsOpen(open) {
+  setNavOpen("boards-toggle", "boards-children", "board-boards-open", open);
+}
+
+function setAdminOpen(open) {
+  setNavOpen("admin-toggle", "admin-children", "board-admin-open", open);
+}
+
+function fillBoardNav() {
+  const list = document.getElementById("boards-children");
+  list.innerHTML = "";
+  if (!boards.length) {
+    const empty = document.createElement("div");
+    empty.className = "sidenav-empty";
+    empty.textContent = "No boards yet";
+    list.appendChild(empty);
+    return;
+  }
+  for (const board of boards) {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = "sidenav-item nested";
+    item.dataset.boardId = board.id;
+    item.textContent = board.name;
+    if (current && board.id === current.id && currentView === "boards") item.classList.add("active");
+    item.addEventListener("click", () => {
+      showView("boards");
+      loadBoard(board.id).catch((err) => showStatus(err.message));
+    });
+    list.appendChild(item);
+  }
+}
+
+function expiresLabel(token) {
+  if (token.expired) return "Expired";
+  if (!token.expiresAt) return "Never";
+  return formatTime(token.expiresAt) || "Never";
+}
+
+function applyWriteAccess() {
+  const viewer = isViewer();
+  createBoardBtn.hidden = viewer;
+  createCardBtn.hidden = viewer;
+  deleteBoardBtn.hidden = viewer || !current;
 }
 
 const AUTO_LOGOUT_TIME = 3 * 60 * 1000;
@@ -194,6 +271,8 @@ async function leaveApp() {
     /* already signed out */
   }
   current = null;
+  me = null;
+  currentAccount = null;
   document.getElementById("username").value = "";
   document.getElementById("password").value = "";
   document.getElementById("welcome-user").textContent = "";
@@ -230,6 +309,7 @@ function fillSelect() {
     option.value = "";
     option.textContent = "No boards yet";
     boardSelect.appendChild(option);
+    fillBoardNav();
     return;
   }
   for (const board of boards) {
@@ -239,12 +319,13 @@ function fillSelect() {
     if (current && board.id === current.id) option.selected = true;
     boardSelect.appendChild(option);
   }
+  fillBoardNav();
 }
 
 function render() {
   boardEl.innerHTML = "";
   createCardBtn.disabled = !current;
-  deleteBoardBtn.hidden = !current;
+  applyWriteAccess();
   if (!current) {
     const empty = document.createElement("p");
     empty.className = "empty";
@@ -262,14 +343,17 @@ function render() {
     const name = document.createElement("h2");
     name.className = "column-name";
     name.textContent = column.name;
-    const pencil = document.createElement("button");
-    pencil.className = "icon-btn";
-    pencil.type = "button";
-    pencil.title = "Rename column";
-    pencil.setAttribute("aria-label", `Rename ${column.name}`);
-    pencil.textContent = "✎";
-    pencil.addEventListener("click", () => startRename(columnIndex, head, name, pencil));
-    head.append(name, pencil);
+    head.append(name);
+    if (!isViewer()) {
+      const pencil = document.createElement("button");
+      pencil.className = "icon-btn";
+      pencil.type = "button";
+      pencil.title = "Rename column";
+      pencil.setAttribute("aria-label", `Rename ${column.name}`);
+      pencil.textContent = "✎";
+      pencil.addEventListener("click", () => startRename(columnIndex, head, name, pencil));
+      head.append(pencil);
+    }
 
     const cards = document.createElement("div");
     cards.className = "cards";
@@ -283,7 +367,7 @@ function render() {
     column.cards.forEach((card, cardIndex) => {
       const cardEl = document.createElement("article");
       cardEl.className = "card";
-      cardEl.draggable = true;
+      cardEl.draggable = !isViewer();
       const times = document.createElement("div");
       times.className = "card-times";
       const opened = timeRow("Opened", card.createdAt);
@@ -310,13 +394,15 @@ function render() {
         taskEl.append(label, list);
         cardEl.appendChild(taskEl);
       }
-      const actions = document.createElement("div");
-      actions.className = "card-actions";
-      actions.append(
-        cardAction("Edit", () => openCard(columnIndex, cardIndex)),
-        cardAction("Clone", () => cloneCard(columnIndex, cardIndex)),
-      );
-      cardEl.appendChild(actions);
+      if (!isViewer()) {
+        const actions = document.createElement("div");
+        actions.className = "card-actions";
+        actions.append(
+          cardAction("Edit", () => openCard(columnIndex, cardIndex)),
+          cardAction("Clone", () => cloneCard(columnIndex, cardIndex)),
+        );
+        cardEl.appendChild(actions);
+      }
       cardEl.addEventListener("dragstart", (event) => {
         suppressClick = true;
         cardEl.classList.add("dragging");
@@ -329,7 +415,7 @@ function render() {
           suppressClick = false;
           return;
         }
-        openCard(columnIndex, cardIndex);
+        if (!isViewer()) openCard(columnIndex, cardIndex);
       });
       cards.appendChild(cardEl);
     });
@@ -504,6 +590,41 @@ function openModal({ title, mode, card, allowDelete, values }) {
   const data = values || {};
   if (mode === "board") {
     modalFields.appendChild(field("Board name", "field-name", "input", data.name, { required: true, maxLength: 80, autocomplete: "off" }));
+  } else if (mode === "service-account") {
+    modalFields.appendChild(field("Name", "field-name", "input", data.name, { required: true, maxLength: 80, autocomplete: "off" }));
+    const wrap = document.createElement("div");
+    wrap.className = "field";
+    const lab = document.createElement("label");
+    lab.htmlFor = "field-role";
+    lab.textContent = "Role";
+    const select = document.createElement("select");
+    select.id = "field-role";
+    [["viewer", "View — read boards only"], ["admin", "Admin — full board access"]].forEach(([value, label]) => {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = label;
+      select.appendChild(option);
+    });
+    wrap.append(lab, select);
+    modalFields.appendChild(wrap);
+  } else if (mode === "token") {
+    modalFields.appendChild(field("Token name", "field-name", "input", data.name || "Token", { required: true, maxLength: 80, autocomplete: "off" }));
+    const wrap = document.createElement("div");
+    wrap.className = "field";
+    const lab = document.createElement("label");
+    lab.htmlFor = "field-expires";
+    lab.textContent = "Expiration";
+    const select = document.createElement("select");
+    select.id = "field-expires";
+    [["day", "1 day"], ["month", "1 month"], ["year", "1 year"], ["never", "Never"]].forEach(([value, label]) => {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = label;
+      if (value === "never") option.selected = true;
+      select.appendChild(option);
+    });
+    wrap.append(lab, select);
+    modalFields.appendChild(wrap);
   } else {
     const times = document.createElement("div");
     times.className = "card-times";
@@ -515,7 +636,7 @@ function openModal({ title, mode, card, allowDelete, values }) {
   }
   modalDelete.hidden = !allowDelete;
   modal.hidden = false;
-  modalFields.querySelector("input, textarea").focus();
+  modalFields.querySelector("input, textarea, select").focus();
 }
 
 function closeModal() {
@@ -620,6 +741,31 @@ modalForm.addEventListener("submit", async (event) => {
       await loadBoards(created.id);
       return;
     }
+    if (modalMode === "service-account") {
+      const name = document.getElementById("field-name").value.trim();
+      const role = document.getElementById("field-role").value;
+      if (!name) return;
+      const created = await api("/api/service-accounts", {
+        method: "POST",
+        body: JSON.stringify({ name, role }),
+      });
+      closeModal();
+      await openServiceAccount(created.id);
+      return;
+    }
+    if (modalMode === "token") {
+      const name = document.getElementById("field-name").value.trim() || "Token";
+      if (!currentAccount) return;
+      const expires = document.getElementById("field-expires").value;
+      const created = await api(`/api/service-accounts/${currentAccount.id}/tokens`, {
+        method: "POST",
+        body: JSON.stringify({ name, expires }),
+      });
+      closeModal();
+      await openServiceAccount(currentAccount.id);
+      showNewToken(created.token);
+      return;
+    }
     const title = document.getElementById("field-title").value.trim();
     const steps = readSteps();
     const task = formatTask(steps);
@@ -659,7 +805,7 @@ loginForm.addEventListener("submit", async (event) => {
         password: document.getElementById("password").value,
       }),
     });
-    showApp(data.user, data.mongodb);
+    showApp(data);
     await loadBoards();
   } catch (err) {
     loginError.textContent = err.message;
@@ -688,9 +834,209 @@ fetch("/remote/saml/status")
   .then((data) => showSamlLogin(Boolean(data.enabled)))
   .catch(() => showSamlLogin(false));
 
+function showView(view) {
+  if ((view === "users" || view === "service-accounts") && !isAdmin()) view = "boards";
+  currentView = view;
+  document.getElementById("boards-view").hidden = view !== "boards";
+  document.getElementById("users-view").hidden = view !== "users";
+  document.getElementById("service-accounts-view").hidden = view !== "service-accounts";
+  document.getElementById("page-title").textContent =
+    view === "users" ? "Users" : view === "service-accounts" ? "Service accounts" : "Boards";
+  if (view === "users" || view === "service-accounts") setAdminOpen(true);
+  document.querySelectorAll(".sidenav-item").forEach((item) => {
+    item.classList.toggle("active", item.dataset.view === view);
+  });
+  document.getElementById("boards-toggle").classList.toggle("active", view === "boards");
+  document.getElementById("admin-toggle").classList.toggle("active", view === "users" || view === "service-accounts");
+  fillBoardNav();
+  location.hash = `#/${view}`;
+  showStatus("");
+  if (view === "users") loadUsers().catch((err) => showStatus(err.message));
+  if (view === "service-accounts") loadServiceAccounts().catch((err) => showStatus(err.message));
+}
+
+function rolePill(role) {
+  const pill = document.createElement("span");
+  pill.className = `role-pill${role === "viewer" ? " view" : ""}`;
+  pill.textContent = roleLabel(role);
+  return pill;
+}
+
+function emptyRow(columns, text) {
+  const row = document.createElement("tr");
+  row.className = "empty-row";
+  const cell = document.createElement("td");
+  cell.colSpan = columns;
+  cell.textContent = text;
+  row.appendChild(cell);
+  return row;
+}
+
+async function loadUsers() {
+  const users = await api("/api/users");
+  const body = document.getElementById("users-body");
+  body.innerHTML = "";
+  if (!users.length) {
+    body.appendChild(emptyRow(4, "No users yet."));
+    return;
+  }
+  for (const user of users) {
+    const row = document.createElement("tr");
+    row.append(
+      cell(user.name),
+      cell(user.email || "—"),
+      cellNode(rolePill(user.role)),
+      cell(user.source),
+    );
+    body.appendChild(row);
+  }
+}
+
+function cell(text) {
+  const td = document.createElement("td");
+  td.textContent = text;
+  return td;
+}
+
+function cellNode(node) {
+  const td = document.createElement("td");
+  td.appendChild(node);
+  return td;
+}
+
+async function loadServiceAccounts() {
+  currentAccount = null;
+  document.getElementById("sa-list-panel").hidden = false;
+  document.getElementById("sa-detail-panel").hidden = true;
+  document.getElementById("token-once").hidden = true;
+  const accounts = await api("/api/service-accounts");
+  const body = document.getElementById("sa-body");
+  body.innerHTML = "";
+  if (!accounts.length) {
+    body.appendChild(emptyRow(4, "No service accounts yet. Add one to create a token."));
+    return;
+  }
+  for (const account of accounts) {
+    const row = document.createElement("tr");
+    row.className = "clickable";
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = "btn-text";
+    open.textContent = "Open";
+    open.addEventListener("click", (event) => {
+      event.stopPropagation();
+      openServiceAccount(account.id).catch((err) => showStatus(err.message));
+    });
+    row.append(
+      cell(account.name),
+      cellNode(rolePill(account.role)),
+      cell(String(account.tokenCount)),
+      cellNode(open),
+    );
+    row.addEventListener("click", () => openServiceAccount(account.id).catch((err) => showStatus(err.message)));
+    body.appendChild(row);
+  }
+}
+
+async function openServiceAccount(id) {
+  currentAccount = await api(`/api/service-accounts/${id}`);
+  document.getElementById("sa-list-panel").hidden = true;
+  document.getElementById("sa-detail-panel").hidden = false;
+  document.getElementById("sa-detail-name").textContent = currentAccount.name;
+  document.getElementById("sa-detail-meta").textContent =
+    `${roleLabel(currentAccount.role)} · created ${formatTime(currentAccount.createdAt) || "just now"}`;
+  const body = document.getElementById("token-body");
+  body.innerHTML = "";
+  const tokens = currentAccount.tokens || [];
+  if (!tokens.length) {
+    body.appendChild(emptyRow(6, "No tokens yet. Add a token to call the API."));
+    return;
+  }
+  for (const token of tokens) {
+    const row = document.createElement("tr");
+    const revoke = document.createElement("button");
+    revoke.type = "button";
+    revoke.className = "btn-text danger";
+    revoke.textContent = "Revoke";
+    revoke.addEventListener("click", async () => {
+      if (!confirm(`Revoke token “${token.name}”?`)) return;
+      try {
+        await api(`/api/service-accounts/${currentAccount.id}/tokens/${token.id}`, { method: "DELETE" });
+        document.getElementById("token-once").hidden = true;
+        await openServiceAccount(currentAccount.id);
+      } catch (err) {
+        showStatus(err.message);
+      }
+    });
+    row.append(
+      cell(token.name),
+      cell(token.prefix),
+      cell(formatTime(token.createdAt) || "—"),
+      cell(expiresLabel(token)),
+      cell(formatTime(token.lastUsedAt) || "Never"),
+      cellNode(revoke),
+    );
+    body.appendChild(row);
+  }
+}
+
+function showNewToken(token) {
+  const box = document.getElementById("token-once");
+  document.getElementById("token-once-value").textContent = token;
+  box.hidden = false;
+}
+
+document.getElementById("boards-toggle").addEventListener("click", () => {
+  const open = document.getElementById("boards-toggle").getAttribute("aria-expanded") !== "true";
+  setBoardsOpen(open);
+  if (open) showView("boards");
+});
+
+document.getElementById("admin-toggle").addEventListener("click", () => {
+  const open = document.getElementById("admin-toggle").getAttribute("aria-expanded") !== "true";
+  setAdminOpen(open);
+});
+
+document.querySelectorAll(".sidenav-item[data-view]").forEach((item) => {
+  item.addEventListener("click", () => showView(item.dataset.view));
+});
+
+document.getElementById("create-sa").addEventListener("click", () => {
+  openModal({ title: "Add service account", mode: "service-account" });
+});
+
+document.getElementById("sa-back").addEventListener("click", () => {
+  loadServiceAccounts().catch((err) => showStatus(err.message));
+});
+
+document.getElementById("add-sa-token").addEventListener("click", () => {
+  if (!currentAccount) return;
+  openModal({ title: "Add token", mode: "token" });
+});
+
+document.getElementById("delete-sa").addEventListener("click", async () => {
+  if (!currentAccount) return;
+  if (!confirm(`Delete service account “${currentAccount.name}”? Tokens will stop working.`)) return;
+  try {
+    await api(`/api/service-accounts/${currentAccount.id}`, { method: "DELETE" });
+    await loadServiceAccounts();
+  } catch (err) {
+    showStatus(err.message);
+  }
+});
+
+document.getElementById("copy-token").addEventListener("click", async () => {
+  const value = document.getElementById("token-once-value").textContent;
+  try {
+    await navigator.clipboard.writeText(value);
+  } catch (_err) {
+    showStatus("Copy the token from the box.");
+  }
+});
+
 api("/api/me")
-  .then(async (me) => {
-    showApp(me.user, me.mongodb);
+  .then(async (info) => {
+    showApp(info);
     await loadBoards();
   })
   .catch(() => showLogin());
