@@ -585,6 +585,7 @@ body {
 }
 
 .card-action:hover { text-decoration: underline; }
+.card-action.danger { color: #ae2e24; }
 
 .empty {
   margin: auto;
@@ -936,6 +937,7 @@ html.dark .card {
 html.dark .card:hover { background: #2a3140; }
 
 html.dark .card-action { color: #85b8ff; }
+html.dark .card-action.danger { color: #f87171; }
 
 html.dark input,
 html.dark select,

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import logging
+import os
 import secrets
 from calendar import monthrange
 from datetime import datetime, timedelta, timezone
@@ -12,6 +14,8 @@ from fastapi import HTTPException, Request
 
 from app.mongodb_atlas import mongo_db
 from app.sso_roles import is_sso_viewer_session
+
+log = logging.getLogger("board")
 
 ROLE_ADMIN = "admin"
 ROLE_VIEWER = "viewer"
@@ -166,14 +170,53 @@ def require_admin_session(request: Request) -> dict[str, Any]:
     return actor
 
 
+def remember_sso_user(request: Request) -> None:
+    """Auth has no Mongo. Record SSO users here so the Users page still lists them."""
+    if not request.session.get("is_sso"):
+        return
+    username = str(request.session.get("user") or "").strip()
+    if not username:
+        return
+    sso_app_role = str(request.session.get("sso_role") or "")
+    try:
+        col = mongo_db()["sso_login_users"]
+        user = col.find_one({"username": username})
+        payload = {
+            "username": username,
+            "email": username,
+            "password": "",
+            "role": "sso_user",
+            "sso_app_role": sso_app_role,
+        }
+        if not user:
+            payload["created_at"] = utc_now()
+            col.insert_one(payload)
+        else:
+            col.update_one(
+                {"_id": user["_id"]},
+                {"$set": {"sso_app_role": sso_app_role, "email": username}},
+            )
+    except Exception as exc:
+        log.warning("Could not persist SSO user %s: %s", username, exc)
+
+
 def actor_user_info(request: Request) -> dict[str, Any]:
+    if request.session.get("user"):
+        remember_sso_user(request)
     actor = resolve_actor(request)
+    saml_enabled = os.environ.get("ENABLE_SAML", "false").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
     return {
         "user": actor["user"],
         "role": actor["role"],
         "can_admin": actor.get("kind") == "session" and actor.get("role") == ROLE_ADMIN,
         "is_sso": bool(actor.get("is_sso")),
         "sso_role": str(actor.get("sso_role") or ""),
+        "saml_enabled": saml_enabled,
         "auth": actor.get("kind") or "session",
     }
 

@@ -6,7 +6,6 @@ from __future__ import annotations
 import logging
 import os
 import re
-import secrets
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -15,12 +14,11 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from starlette.middleware.sessions import SessionMiddleware
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from app import access
-from app import saml as saml_mod
 from app.mongodb_atlas import mongo_db, mongo_status, wait_for_mongo
+from app.session_cookie import install_session
 
 log = logging.getLogger("board")
 logging.basicConfig(level=logging.INFO)
@@ -29,39 +27,12 @@ DEFAULT_COLUMNS = ("SPRINT BACKLOG", "IN PROGRESS", "IN TEST", "DONE")
 STATIC = Path(__file__).resolve().parent.parent / "static"
 
 APP_USER = os.environ.get("BOARD_USER", "").strip()
-APP_PASSWORD = os.environ.get("BOARD_PASSWORD", "")
-if not APP_USER or not APP_PASSWORD:
-    raise RuntimeError("BOARD_USER and BOARD_PASSWORD are required")
 
 app = FastAPI(title="Board")
 
-
-def _session_secret() -> str:
-    col = mongo_db().settings
-    doc = col.find_one({"_id": "session"})
-    secret = str((doc or {}).get("secret") or "").strip()
-    if secret:
-        return secret
-    value = secrets.token_hex(32)
-    col.replace_one({"_id": "session"}, {"_id": "session", "secret": value}, upsert=True)
-    return value
-
-
-def _same(left: str, right: str) -> bool:
-    return secrets.compare_digest(left.encode().ljust(256, b"\0"), right.encode().ljust(256, b"\0"))
-
-
 wait_for_mongo()
-_https_only = os.environ.get("SESSION_HTTPS_ONLY", "false").strip().lower() in {"1", "true", "yes", "on"}
-app.add_middleware(
-    SessionMiddleware,
-    secret_key=_session_secret(),
-    session_cookie="board_session",
-    same_site="lax",
-    https_only=_https_only,
-)
+install_session(app)
 app.add_middleware(ProxyHeadersMiddleware, trusted_hosts="*")
-saml_mod.attach(app)
 
 
 def require_login(request: Request, *, allow_viewer: bool = False) -> None:
@@ -91,11 +62,6 @@ class BoardIn(BaseModel):
 
 class BoardCreate(BaseModel):
     name: str = Field(min_length=1, max_length=80)
-
-
-class LoginIn(BaseModel):
-    username: str
-    password: str
 
 
 class ServiceAccountIn(BaseModel):
@@ -308,17 +274,6 @@ def _new_board(name: str) -> dict:
     return {"_id": str(uuid.uuid4()), "name": _clean(name), "columns": columns}
 
 
-def _login_payload(request: Request, user: str) -> dict:
-    return {
-        "user": user,
-        "mongodb": mongo_status(),
-        **saml_mod.session_user_info(request),
-        "role": access.session_role(request),
-        "can_admin": access.session_role(request) == access.ROLE_ADMIN,
-        "auth": "session",
-    }
-
-
 def _clean_role(value: str) -> str:
     role = (value or "").strip().lower()
     if role in {"admin", "administrator"}:
@@ -340,40 +295,26 @@ def health() -> dict:
     return mongo_status()
 
 
-@app.post("/api/login")
-def login(body: LoginIn, request: Request) -> dict:
-    if not (_same(body.username, APP_USER) and _same(body.password, APP_PASSWORD)):
-        raise HTTPException(status_code=401, detail="Wrong username or password")
-    request.session["user"] = body.username
-    saml_mod.clear_sso_session(request)
-    return _login_payload(request, body.username)
-
-
-@app.post("/api/logout")
-def logout(request: Request) -> dict:
-    request.session.clear()
-    return {"ok": True}
-
-
 @app.get("/api/me")
 def me(request: Request) -> dict:
     info = access.actor_user_info(request)
     info["mongodb"] = mongo_status()
-    info["saml_enabled"] = saml_mod.session_user_info(request).get("saml_enabled")
     return info
 
 
 @app.get("/api/users")
 def list_users(request: Request) -> list[dict]:
     access.require_admin_session(request)
-    users = [{
-        "id": "local",
-        "name": APP_USER,
-        "email": "",
-        "role": access.ROLE_ADMIN,
-        "source": "Local",
-        "lastLogin": "",
-    }]
+    users = []
+    if APP_USER:
+        users.append({
+            "id": "local",
+            "name": APP_USER,
+            "email": "",
+            "role": access.ROLE_ADMIN,
+            "source": "Local",
+            "lastLogin": "",
+        })
     for doc in mongo_db()["sso_login_users"].find().sort("username", 1):
         role = access.ROLE_VIEWER if doc.get("sso_app_role") == access.ROLE_VIEWER else access.ROLE_ADMIN
         created = doc.get("created_at")

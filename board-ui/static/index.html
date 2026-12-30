@@ -7,7 +7,7 @@
   <link rel="icon" type="image/png" sizes="32x32" href="/static/img/favicon-32.png?v=1">
   <link rel="icon" type="image/png" sizes="64x64" href="/static/img/favicon-64.png?v=1">
   <link rel="shortcut icon" href="/favicon.ico">
-  <link rel="stylesheet" href="/static/styles.css?v=16">
+  <link rel="stylesheet" href="/static/styles.css?v=21">
   <script>
     if (localStorage.getItem("board-theme") === "dark") {
       document.documentElement.classList.add("dark");
@@ -90,6 +90,7 @@
   <div class="toolbar">
     <div class="toolbar-side">
       <select id="board-select" aria-label="Board"></select>
+      <button id="rename-board" class="btn-text" type="button" hidden>Rename board</button>
       <button id="delete-board" class="btn-text danger" type="button" hidden>Delete board</button>
     </div>
     <div class="toolbar-center">
@@ -208,6 +209,6 @@
     </div>
   </dialog>
 
-  <script src="/static/app.js?v=16"></script>
+  <script src="/static/app.js?v=21"></script>
 </body>
 </html>

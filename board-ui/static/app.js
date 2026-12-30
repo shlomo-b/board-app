@@ -3,6 +3,7 @@ const boardEl = document.getElementById("board");
 const statusEl = document.getElementById("status");
 const createCardBtn = document.getElementById("create-card");
 const createBoardBtn = document.getElementById("create-board");
+const renameBoardBtn = document.getElementById("rename-board");
 const deleteBoardBtn = document.getElementById("delete-board");
 const modal = document.getElementById("modal");
 const modalForm = document.getElementById("modal-form");
@@ -17,6 +18,10 @@ let current = null;
 let modalMode = null;
 let editingCard = null;
 let suppressClick = false;
+let pointerBusy = false;
+let renderPending = false;
+let modalOpenedAt = 0;
+let actionFromPointer = false;
 let me = null;
 let currentView = "boards";
 let currentAccount = null;
@@ -183,6 +188,7 @@ function applyWriteAccess() {
   const viewer = isViewer();
   createBoardBtn.hidden = viewer;
   createCardBtn.hidden = viewer;
+  renameBoardBtn.hidden = viewer || !current;
   deleteBoardBtn.hidden = viewer || !current;
 }
 
@@ -323,6 +329,11 @@ function fillSelect() {
 }
 
 function render() {
+  if (pointerBusy) {
+    renderPending = true;
+    return;
+  }
+  renderPending = false;
   boardEl.innerHTML = "";
   createCardBtn.disabled = !current;
   applyWriteAccess();
@@ -398,19 +409,35 @@ function render() {
         const actions = document.createElement("div");
         actions.className = "card-actions";
         actions.append(
-          cardAction("Edit", () => openCard(columnIndex, cardIndex)),
-          cardAction("Clone", () => cloneCard(columnIndex, cardIndex)),
+          cardAction("Edit", () => openCard(columnIndex, cardIndex), "", cardEl),
+          cardAction("Clone", () => cloneCard(columnIndex, cardIndex), "", cardEl),
+          cardAction("Delete", () => deleteCard(columnIndex, cardIndex), "danger", cardEl),
         );
         cardEl.appendChild(actions);
       }
+      cardEl.addEventListener("pointerdown", (event) => {
+        if (event.target.closest(".card-action")) cardEl.draggable = false;
+      });
       cardEl.addEventListener("dragstart", (event) => {
+        if (event.target.closest(".card-action")) {
+          event.preventDefault();
+          return;
+        }
         suppressClick = true;
         cardEl.classList.add("dragging");
         event.dataTransfer.setData("text/plain", `${columnIndex}:${cardIndex}`);
         event.dataTransfer.effectAllowed = "move";
       });
-      cardEl.addEventListener("dragend", () => cardEl.classList.remove("dragging"));
-      cardEl.addEventListener("click", () => {
+      cardEl.addEventListener("dragend", () => {
+        cardEl.classList.remove("dragging");
+        cardEl.draggable = !isViewer();
+        setTimeout(() => {
+          suppressClick = false;
+        }, 0);
+      });
+      cardEl.addEventListener("click", (event) => {
+        if (event.target.closest(".card-action")) return;
+        cardEl.draggable = !isViewer();
         if (suppressClick) {
           suppressClick = false;
           return;
@@ -588,7 +615,7 @@ function openModal({ title, mode, card, allowDelete, values }) {
   modalTitle.textContent = title;
   modalFields.innerHTML = "";
   const data = values || {};
-  if (mode === "board") {
+  if (mode === "board" || mode === "rename-board") {
     modalFields.appendChild(field("Board name", "field-name", "input", data.name, { required: true, maxLength: 80, autocomplete: "off" }));
   } else if (mode === "service-account") {
     modalFields.appendChild(field("Name", "field-name", "input", data.name, { required: true, maxLength: 80, autocomplete: "off" }));
@@ -636,6 +663,7 @@ function openModal({ title, mode, card, allowDelete, values }) {
   }
   modalDelete.hidden = !allowDelete;
   modal.hidden = false;
+  modalOpenedAt = Date.now();
   modalFields.querySelector("input, textarea, select").focus();
 }
 
@@ -647,6 +675,11 @@ function closeModal() {
 
 createBoardBtn.addEventListener("click", () => {
   openModal({ title: "Create board", mode: "board" });
+});
+
+renameBoardBtn.addEventListener("click", () => {
+  if (!current) return;
+  openModal({ title: "Rename board", mode: "rename-board", values: { name: current.name } });
 });
 
 createCardBtn.addEventListener("click", () => {
@@ -666,44 +699,73 @@ deleteBoardBtn.addEventListener("click", async () => {
   }
 });
 
-function cardAction(label, onClick) {
+function cardAction(label, onClick, extraClass, cardEl) {
   const button = document.createElement("button");
   button.type = "button";
-  button.className = "card-action";
+  button.className = extraClass ? `card-action ${extraClass}` : "card-action";
   button.textContent = label;
   button.draggable = false;
+  const run = (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    onClick();
+  };
+  button.addEventListener("pointerdown", (event) => {
+    event.stopPropagation();
+    actionFromPointer = false;
+    if (cardEl) cardEl.draggable = false;
+  });
+  button.addEventListener("pointerup", (event) => {
+    if (event.button !== 0) return;
+    actionFromPointer = true;
+    if (cardEl) cardEl.draggable = !isViewer();
+    run(event);
+  });
   button.addEventListener("mousedown", (event) => event.stopPropagation());
   button.addEventListener("click", (event) => {
+    event.preventDefault();
     event.stopPropagation();
-    suppressClick = false;
-    onClick();
+    if (actionFromPointer) {
+      actionFromPointer = false;
+      return;
+    }
+    run(event);
   });
   return button;
 }
 
-async function cloneCard(columnIndex, cardIndex) {
+async function deleteCard(columnIndex, cardIndex) {
   const card = current.columns[columnIndex].cards[cardIndex];
-  const steps = cardSteps(card);
-  const copy = {
-    id: uid(),
-    title: card.title,
-    task: formatTask(steps),
-    steps,
-    createdAt: new Date().toISOString(),
-  };
-  current.columns[columnIndex].cards.splice(cardIndex + 1, 0, copy);
+  if (!card) return;
+  current.columns[columnIndex].cards.splice(cardIndex, 1);
   render();
   await persist();
 }
 
-async function openCard(columnIndex, cardIndex) {
-  let card = current.columns[columnIndex].cards[cardIndex];
+function cloneCard(columnIndex, cardIndex) {
+  const card = current.columns[columnIndex].cards[cardIndex];
+  if (!card) return;
+  const steps = cardSteps(card);
+  openModal({
+    title: "Clone task",
+    mode: "clone-card",
+    values: { title: card.title, task: formatTask(steps), steps },
+    card: { columnIndex, cardIndex },
+    allowDelete: false,
+  });
+  const titleInput = document.getElementById("field-title");
+  if (titleInput) {
+    titleInput.focus();
+    titleInput.select();
+  }
+}
+
+function openCard(columnIndex, cardIndex) {
+  const card = current.columns[columnIndex].cards[cardIndex];
+  if (!card) return;
   if (!card.createdAt) {
     card.createdAt = new Date().toISOString();
-    const ok = await persist();
-    if (!ok) return;
-    card = current.columns[columnIndex].cards[cardIndex];
-    render();
+    persist();
   }
   openModal({
     title: "Edit task",
@@ -716,6 +778,7 @@ async function openCard(columnIndex, cardIndex) {
 
 modalCancel.addEventListener("click", closeModal);
 modal.addEventListener("click", (event) => {
+  if (Date.now() - modalOpenedAt < 300) return;
   if (event.target === modal) closeModal();
 });
 
@@ -739,6 +802,18 @@ modalForm.addEventListener("submit", async (event) => {
       });
       closeModal();
       await loadBoards(created.id);
+      return;
+    }
+    if (modalMode === "rename-board") {
+      const name = document.getElementById("field-name").value.trim();
+      if (!name || !current) return;
+      current.name = name;
+      closeModal();
+      const ok = await persist();
+      if (!ok) return;
+      const listed = boards.find((board) => board.id === current.id);
+      if (listed) listed.name = current.name;
+      fillSelect();
       return;
     }
     if (modalMode === "service-account") {
@@ -773,6 +848,14 @@ modalForm.addEventListener("submit", async (event) => {
     const now = new Date().toISOString();
     if (modalMode === "card") {
       current.columns[0].cards.push({ id: uid(), title, task, steps, createdAt: now });
+    } else if (modalMode === "clone-card" && editingCard) {
+      current.columns[editingCard.columnIndex].cards.splice(editingCard.cardIndex + 1, 0, {
+        id: uid(),
+        title,
+        task,
+        steps,
+        createdAt: now,
+      });
     } else if (modalMode === "edit-card" && editingCard) {
       const target = current.columns[editingCard.columnIndex].cards[editingCard.cardIndex];
       target.title = title;
@@ -789,6 +872,18 @@ modalForm.addEventListener("submit", async (event) => {
     showStatus(err.message);
   }
 });
+
+document.addEventListener("pointerdown", () => {
+  pointerBusy = true;
+}, true);
+document.addEventListener("pointerup", () => {
+  pointerBusy = false;
+  if (renderPending) render();
+}, true);
+document.addEventListener("pointercancel", () => {
+  pointerBusy = false;
+  if (renderPending) render();
+}, true);
 
 boardSelect.addEventListener("change", () => {
   if (boardSelect.value) loadBoard(boardSelect.value).catch((err) => showStatus(err.message));
