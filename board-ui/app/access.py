@@ -170,6 +170,30 @@ def require_admin_session(request: Request) -> dict[str, Any]:
     return actor
 
 
+def remember_local_user(request: Request) -> None:
+    """Auth owns local login. Record the session user here so the Users page can list them."""
+    if request.session.get("is_sso"):
+        return
+    username = str(request.session.get("user") or "").strip()
+    if not username:
+        return
+    try:
+        col = mongo_db()["local_login_users"]
+        user = col.find_one({"username": username})
+        payload = {
+            "username": username,
+            "role": ROLE_ADMIN,
+            "lastLogin": utc_now(),
+        }
+        if not user:
+            payload["created_at"] = utc_now()
+            col.insert_one(payload)
+        else:
+            col.update_one({"_id": user["_id"]}, {"$set": {"lastLogin": payload["lastLogin"]}})
+    except Exception as exc:
+        log.warning("Could not persist local user %s: %s", username, exc)
+
+
 def remember_sso_user(request: Request) -> None:
     """Auth has no Mongo. Record SSO users here so the Users page still lists them."""
     if not request.session.get("is_sso"):
@@ -202,6 +226,7 @@ def remember_sso_user(request: Request) -> None:
 
 def actor_user_info(request: Request) -> dict[str, Any]:
     if request.session.get("user"):
+        remember_local_user(request)
         remember_sso_user(request)
     actor = resolve_actor(request)
     saml_enabled = os.environ.get("ENABLE_SAML", "false").strip().lower() in {

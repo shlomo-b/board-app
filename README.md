@@ -27,7 +27,7 @@ docker compose down
 
 | Variable | Description |
 |----------|-------------|
-| `BOARD_USER` / `BOARD_PASSWORD` | Local login. Password is **auth** only. Username also on the UI for the Users page |
+| `BOARD_USER` / `BOARD_PASSWORD` | Auth only. Local login username and password. The UI does not get these values |
 | `ENABLE_SAML` | Auth only. `true` = Azure AD SAML button on the login page |
 | `SAML_IDENTIFIER` / `SAML_REPLY_URL` | Auth only. App entity ID and ACS (`/remote/saml/metadata`, `/remote/saml/acs`) |
 | `SAML_LOGIN_URL` / `MICROSOFT_ENTRA_IDENTIFIER` / `SAML_CERTIFICATE` | Auth only. Azure IdP login URL, issuer, and signing cert |
