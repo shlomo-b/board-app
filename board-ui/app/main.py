@@ -4,7 +4,6 @@ into one MongoDB collection per column, the same way AppHub stores each section.
 from __future__ import annotations
 
 import logging
-import os
 import re
 import uuid
 from datetime import datetime
@@ -25,8 +24,6 @@ logging.basicConfig(level=logging.INFO)
 
 DEFAULT_COLUMNS = ("SPRINT BACKLOG", "IN PROGRESS", "IN TEST", "DONE")
 STATIC = Path(__file__).resolve().parent.parent / "static"
-
-APP_USER = os.environ.get("BOARD_USER", "").strip()
 
 app = FastAPI(title="Board")
 
@@ -116,6 +113,7 @@ RESERVED_COLLECTIONS = {
     "boards",
     "settings",
     "sso_login_users",
+    "local_login_users",
     "service_accounts",
     "service_account_tokens",
 }
@@ -306,14 +304,15 @@ def me(request: Request) -> dict:
 def list_users(request: Request) -> list[dict]:
     access.require_admin_session(request)
     users = []
-    if APP_USER:
+    for doc in mongo_db()["local_login_users"].find().sort("username", 1):
+        last_login = doc.get("lastLogin") or doc.get("created_at") or ""
         users.append({
-            "id": "local",
-            "name": APP_USER,
+            "id": str(doc.get("_id")),
+            "name": doc.get("username") or "",
             "email": "",
             "role": access.ROLE_ADMIN,
             "source": "Local",
-            "lastLogin": "",
+            "lastLogin": last_login.isoformat() if hasattr(last_login, "isoformat") else str(last_login or ""),
         })
     for doc in mongo_db()["sso_login_users"].find().sort("username", 1):
         role = access.ROLE_VIEWER if doc.get("sso_app_role") == access.ROLE_VIEWER else access.ROLE_ADMIN

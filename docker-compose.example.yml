@@ -15,7 +15,6 @@ services:
       - MONGO_DB=board
       - MONGO_INITDB_ROOT_USERNAME=
       - MONGO_INITDB_ROOT_PASSWORD=
-      - BOARD_USER=
       # true = cookie only on HTTPS. Set false only for plain HTTP (port 8093).
       - SESSION_HTTPS_ONLY=true
       # Signs the login cookie. Same value on board and board-auth.

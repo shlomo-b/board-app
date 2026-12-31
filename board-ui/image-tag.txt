@@ -1,1 +1,1 @@
-board-ui-v2.1.0
+board-ui-v2.1.1
