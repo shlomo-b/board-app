@@ -1,0 +1,101 @@
+services:
+  board:
+    build:
+      context: ./board-ui
+      dockerfile: Dockerfile
+    image: board:v2.1.0
+    container_name: board
+    ports:
+      - "8093:80"
+    environment:
+      - TZ=Asia/Jerusalem
+      # App pod only. Atlas host, or MONGO_HOST=mongo for a regular Mongo container.
+      - USE_MONGODB=true
+      - MONGO_HOST=your-cluster.mongodb.net
+      - MONGO_DB=board
+      - MONGO_INITDB_ROOT_USERNAME=
+      - MONGO_INITDB_ROOT_PASSWORD=
+      - BOARD_USER=
+      # true = cookie only on HTTPS. Set false only for plain HTTP (port 8093).
+      - SESSION_HTTPS_ONLY=true
+      # Signs the login cookie. Same value on board and board-auth.
+      - SESSION_SECRET=change-me
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.board.rule=Host(`10.0.11.10`) && !PathPrefix(`/remote/saml`) && !PathPrefix(`/saml`) && !Path(`/api/login`) && !Path(`/api/logout`)"
+      - "traefik.http.routers.board.entrypoints=websecure"
+      - "traefik.http.routers.board.tls=true"
+      - "traefik.http.services.board.loadbalancer.server.port=80"
+      - "traefik.http.middlewares.board-stripport.headers.customrequestheaders.X-Forwarded-Port="
+      - "traefik.http.routers.board.middlewares=board-stripport"
+      - "traefik.http.routers.board-http.rule=Host(`10.0.11.10`)"
+      - "traefik.http.routers.board-http.entrypoints=web"
+      - "traefik.http.routers.board-http.middlewares=board-https-redirect"
+      - "traefik.http.middlewares.board-https-redirect.redirectscheme.scheme=https"
+      - "traefik.http.middlewares.board-https-redirect.redirectscheme.permanent=true"
+    networks:
+      - board
+    restart: unless-stopped
+
+  board-auth:
+    build:
+      context: ./board-auth
+      dockerfile: Dockerfile
+    image: board-auth:v1.0.0
+    container_name: board-auth
+    environment:
+      - TZ=Asia/Jerusalem
+      - BOARD_USER=
+      - BOARD_PASSWORD=
+      - SESSION_HTTPS_ONLY=true
+      - SESSION_SECRET=change-me
+      - ENABLE_SAML=true
+      - SAML_IDENTIFIER=https://10.0.11.10/remote/saml/metadata
+      - SAML_REPLY_URL=https://10.0.11.10/remote/saml/acs
+      - FRONTEND_URL_SAML=https://10.0.11.10
+      - MICROSOFT_ENTRA_IDENTIFIER=
+      - SAML_LOGIN_URL=
+      - SAML_CERTIFICATE=
+      - ENABLE_AZURE_GROUPS=false
+      - ALLOWED_AZURE_GROUPS_ID=false
+      - ENABLE_AZURE_USERS=true
+      - ALLOWED_AZURE_USERS_ID=
+      - ALLOWED_ORGANIZATIONS_ID=
+      - ALLOWED_EMAIL_DOMAINS=
+      - AZURE_APP_ROLE_ADMIN=BoardAdmin
+      - AZURE_APP_ROLE_VIEWER=BoardViewer
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.board-auth.rule=Host(`10.0.11.10`) && (PathPrefix(`/remote/saml`) || PathPrefix(`/saml`) || Path(`/api/login`) || Path(`/api/logout`))"
+      - "traefik.http.routers.board-auth.priority=100"
+      - "traefik.http.routers.board-auth.entrypoints=websecure"
+      - "traefik.http.routers.board-auth.tls=true"
+      - "traefik.http.services.board-auth.loadbalancer.server.port=80"
+      - "traefik.http.middlewares.board-auth-stripport.headers.customrequestheaders.X-Forwarded-Port="
+      - "traefik.http.routers.board-auth.middlewares=board-auth-stripport"
+    networks:
+      - board
+    restart: unless-stopped
+
+  traefik:
+    image: traefik:v3.6.2
+    container_name: board-traefik
+    command:
+      - "--providers.docker=true"
+      - "--providers.docker.exposedbydefault=false"
+      - "--providers.docker.network=board-net"
+      - "--entrypoints.web.address=:80"
+      - "--entrypoints.websecure.address=:443"
+      - "--serversTransport.insecureSkipVerify=true"
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - "/var/run/docker.sock:/var/run/docker.sock:ro"
+    networks:
+      - board
+    restart: unless-stopped
+
+networks:
+  board:
+    name: board-net
